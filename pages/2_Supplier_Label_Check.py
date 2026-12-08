@@ -436,20 +436,16 @@ def validate_hu_groups(asn,zpp):
     return errors
 
 def berrywing_eot(raw, enabled=False, replacement=''):
-    """Only replace a user-confirmed substitution directly after terminal RS."""
     raw=str(raw or '')
-    if not enabled or not replacement or len(replacement)!=1: return raw
-    # Actual EOT always remains valid without replacement.
-    if raw.endswith('\x1e'+replacement) and replacement!='\x04':
-        return raw[:-1]+'\x04'
-    if raw.endswith('<RS>'+replacement) and replacement!='\x04':
-        return raw[:-1]+'<EOT>'
+    if not enabled or len(replacement)!=1 or replacement=='\x04': return raw
+    if raw.endswith('\x1e'+replacement): return raw[:-1]+'\x04'
+    if raw.endswith('<RS>'+replacement): return raw[:-1]+'<EOT>'
     return raw
 
 def trailing_codes(raw):
     return ' '.join(f'U+{ord(c):04X}' for c in str(raw or '')[-5:]) or '(empty)'
 
-BUILD_ID = "V10.3-DUAL-BERRYWING"
+BUILD_ID = "V10.4-TWO-STEP-BERRYWING"
 
 
 def strict_asn_label_validation(values, approved_asn):
@@ -518,7 +514,7 @@ def zpp_vendor_plant_part_only(values, approved_asn, zpp_data):
     return checks, bool(matches)
 
 
-st.title("FORVIA Supplier Label Check v10.3")
+st.title("FORVIA Supplier Label Check v10.4")
 st.caption(f"Build ID: {BUILD_ID} | Dedicated test port: 8521")
 st.info("Required 2D fields: Quantity (Q), Part Number (P), and Package ID/Serial (S, G, or M). For M master labels, expected Q = ASN QTY+52 multiplied by the number of GIR+3 child labels. For S/G child labels, expected Q = ASN QTY+52.")
 
@@ -649,33 +645,56 @@ if st.session_state.approved_asn:
 else:
     st.info("Standalone label check is active. Load a passing ASN above to add ASN matching.")
 
-# Streamlit form holds both values through normal input changes and scanner Enter suffixes.
-# Widget keys preserve values across reruns until Clear Scans is explicitly clicked.
-for key in ('scan_2d','scan_1d'):
+# Each scan has its own submission. BerryWing can then activate the next
+# scanner without discarding the previously committed scan.
+for key in ('saved_2d', 'saved_1d', 'draft_2d', 'draft_1d'):
     st.session_state.setdefault(key, '')
-with st.expander('BerryWing EOT compatibility', expanded=False):
-    st.caption('The box with an X may represent the real ASCII EOT. Leave replacement disabled unless the diagnostic confirms BerryWing substituted a different character.')
-    berry_mode=st.checkbox('Enable confirmed BerryWing EOT substitution', key='berry_mode')
-    berry_char=st.text_input('Paste the exact substituted character (one character only)', key='berry_char', max_chars=1)
-    st.caption('Original final characters (2D): '+trailing_codes(st.session_state.get('scan_2d','')))
-    if berry_mode and len(berry_char)!=1:
-        st.warning('Paste exactly one character to enable substitution. Otherwise strict EOT validation remains active.')
-with st.form('barcode_scan_form', enter_to_submit=False):
-    raw_2d = st.text_area('2D Data Matrix scan', height=170, key='scan_2d', placeholder='[)><RS>06<GS>...<RS><EOT>')
-    one_d = st.text_input('1D Code 128 Package ID scan', key='scan_1d', placeholder='Example: S100399225')
-    do_validate = st.form_submit_button('Validate Label', type='primary', use_container_width=True)
-def clear_scans():
-    st.session_state["scan_2d"] = ""
-    st.session_state["scan_1d"] = ""
 
-st.button(
-    "Clear Scans",
-    use_container_width=True,
-    on_click=clear_scans,
-)
+def clear_saved_scans():
+    # Callback runs before the widgets are instantiated on the next rerun.
+    for key in ('saved_2d', 'saved_1d', 'draft_2d', 'draft_1d'):
+        st.session_state[key] = ''
+
+with st.expander('BerryWing EOT compatibility', expanded=False):
+    st.caption('Keep EOT substitution disabled if the scanner sends the real ASCII 4 character.')
+    berry_mode = st.checkbox('Enable confirmed BerryWing EOT substitution', key='berry_mode')
+    berry_char = st.text_input('Paste confirmed replacement character (one character)', key='berry_char', max_chars=1)
+    st.caption('Saved 2D trailing codes: ' + trailing_codes(st.session_state['saved_2d']))
+
+st.markdown('**Step 1: Scan and save the 2D Data Matrix**')
+with st.form('save_2d_form', enter_to_submit=False):
+    st.text_area('2D Data Matrix scan', height=170, key='draft_2d', placeholder='[)><RS>06<GS>...<RS><EOT>')
+    save_2d = st.form_submit_button('Save 2D Scan', type='primary', use_container_width=True)
+if save_2d:
+    if st.session_state['draft_2d'].strip():
+        st.session_state['saved_2d'] = st.session_state['draft_2d']
+        st.success('2D scan saved. Now scan the 1D barcode.')
+    else:
+        st.warning('Scan the 2D barcode before saving.')
+if st.session_state['saved_2d']:
+    st.success('2D scan saved and retained.')
+
+st.markdown('**Step 2: Scan and save the 1D Code 128**')
+with st.form('save_1d_form', enter_to_submit=False):
+    st.text_input('1D Code 128 Package ID scan', key='draft_1d', placeholder='Example: S100399225')
+    save_1d = st.form_submit_button('Save 1D Scan', type='primary', use_container_width=True)
+if save_1d:
+    if st.session_state['draft_1d'].strip():
+        st.session_state['saved_1d'] = st.session_state['draft_1d'].strip()
+        st.success('1D scan saved.')
+    else:
+        st.warning('Scan the 1D barcode before saving.')
+if st.session_state['saved_1d']:
+    st.success('1D scan saved and retained: ' + st.session_state['saved_1d'])
+
+st.markdown('**Step 3: Validate both saved scans**')
+ready_scans = bool(st.session_state['saved_2d'] and st.session_state['saved_1d'])
+do_validate = st.button('Validate Both Barcodes', type='primary', use_container_width=True, disabled=not ready_scans)
+st.button('Clear Scans', on_click=clear_saved_scans, use_container_width=True)
 if do_validate:
-    scan_for_validation=berrywing_eot(raw_2d, berry_mode, berry_char)
-    parsed = parse_matrix(scan_for_validation)
+    raw_2d = berrywing_eot(st.session_state['saved_2d'], berry_mode, berry_char)
+    one_d = st.session_state['saved_1d']
+    parsed = parse_matrix(raw_2d)
     required_checks, values = validate_pilot_fields(parsed, one_d)
     structure_ok = parsed["header_ok"] and parsed["trailer_ok"] and not parsed["errors"]
     mandatory_ok = all(row["Status"] == "PASS" for row in required_checks)

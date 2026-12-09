@@ -1,4 +1,8 @@
 import re
+import hashlib
+from io import BytesIO
+from PIL import Image, ImageOps
+import zxingcpp
 from collections import Counter
 from datetime import datetime
 
@@ -445,7 +449,7 @@ def berrywing_eot(raw, enabled=False, replacement=''):
 def trailing_codes(raw):
     return ' '.join(f'U+{ord(c):04X}' for c in str(raw or '')[-5:]) or '(empty)'
 
-BUILD_ID = "V10.4-TWO-STEP-BERRYWING"
+BUILD_ID = "V10.5-SEPARATE-CAMERA-CAPTURE"
 
 
 def strict_asn_label_validation(values, approved_asn):
@@ -514,7 +518,7 @@ def zpp_vendor_plant_part_only(values, approved_asn, zpp_data):
     return checks, bool(matches)
 
 
-st.title("FORVIA Supplier Label Check v10.4")
+st.title("FORVIA Supplier Label Check v10.5")
 st.caption(f"Build ID: {BUILD_ID} | Dedicated test port: 8521")
 st.info("Required 2D fields: Quantity (Q), Part Number (P), and Package ID/Serial (S, G, or M). For M master labels, expected Q = ASN QTY+52 multiplied by the number of GIR+3 child labels. For S/G child labels, expected Q = ASN QTY+52.")
 
@@ -647,12 +651,12 @@ else:
 
 # Each scan has its own submission. BerryWing can then activate the next
 # scanner without discarding the previously committed scan.
-for key in ('saved_2d', 'saved_1d', 'draft_2d', 'draft_1d'):
+for key in ('saved_2d', 'saved_1d', 'draft_2d', 'draft_1d', 'camera_2d_digest', 'camera_1d_digest'):
     st.session_state.setdefault(key, '')
 
 def clear_saved_scans():
     # Callback runs before the widgets are instantiated on the next rerun.
-    for key in ('saved_2d', 'saved_1d', 'draft_2d', 'draft_1d'):
+    for key in ('saved_2d', 'saved_1d', 'draft_2d', 'draft_1d', 'camera_2d_digest', 'camera_1d_digest'):
         st.session_state[key] = ''
 
 with st.expander('BerryWing EOT compatibility', expanded=False):
@@ -661,7 +665,38 @@ with st.expander('BerryWing EOT compatibility', expanded=False):
     berry_char = st.text_input('Paste confirmed replacement character (one character)', key='berry_char', max_chars=1)
     st.caption('Saved 2D trailing codes: ' + trailing_codes(st.session_state['saved_2d']))
 
+def decode_camera_photo(upload, expected_format):
+    """Decode a camera photograph without modifying GTL control characters."""
+    if upload is None:
+        return None, None
+    try:
+        image = ImageOps.exif_transpose(Image.open(BytesIO(upload.getvalue()))).convert('RGB')
+        barcodes = zxingcpp.read_barcodes(image)
+    except Exception as exc:
+        return None, f'Camera image could not be decoded: {exc}'
+    matching = [b for b in barcodes if expected_format.lower() in str(b.format).lower()]
+    if not matching:
+        return None, f'No {expected_format} barcode found in this photo. Try better lighting and hold the camera closer.'
+    if len(matching) > 1:
+        return None, f'Multiple {expected_format} barcodes detected. Photograph only one label.'
+    return matching[0].text, None
+
+st.session_state.setdefault('camera_generation', 0)
+st.caption('Use the iPhone camera separately for each barcode. Tap the camera control, take a clear photo, and confirm it. The barcode is decoded and saved automatically. Manual entry remains available.')
 st.markdown('**Step 1: Scan and save the 2D Data Matrix**')
+photo_2d = st.camera_input('Camera: Data Matrix (2D)', key=f'camera_2d_{st.session_state.camera_generation}')
+if photo_2d is not None:
+    digest = hashlib.sha256(photo_2d.getvalue()).hexdigest()
+    if digest != st.session_state['camera_2d_digest']:
+        st.session_state['camera_2d_digest'] = digest
+        decoded, camera_error = decode_camera_photo(photo_2d, 'DataMatrix')
+        if camera_error:
+            st.error(camera_error)
+        else:
+            st.session_state['saved_2d'] = decoded
+            st.success('2D camera scan captured and saved.')
+            if not parse_matrix(decoded)['trailer_ok']:
+                st.warning('Camera decoding did not preserve the expected RS + EOT trailer. The original GTL structure check will FAIL; do not add EOT automatically.')
 with st.form('save_2d_form', enter_to_submit=False):
     st.text_area('2D Data Matrix scan', height=170, key='draft_2d', placeholder='[)><RS>06<GS>...<RS><EOT>')
     save_2d = st.form_submit_button('Save 2D Scan', type='primary', use_container_width=True)
@@ -675,6 +710,17 @@ if st.session_state['saved_2d']:
     st.success('2D scan saved and retained.')
 
 st.markdown('**Step 2: Scan and save the 1D Code 128**')
+photo_1d = st.camera_input('Camera: Code 128 (1D)', key=f'camera_1d_{st.session_state.camera_generation}')
+if photo_1d is not None:
+    digest = hashlib.sha256(photo_1d.getvalue()).hexdigest()
+    if digest != st.session_state['camera_1d_digest']:
+        st.session_state['camera_1d_digest'] = digest
+        decoded, camera_error = decode_camera_photo(photo_1d, 'Code128')
+        if camera_error:
+            st.error(camera_error)
+        else:
+            st.session_state['saved_1d'] = decoded.strip()
+            st.success('1D camera scan captured and saved.')
 with st.form('save_1d_form', enter_to_submit=False):
     st.text_input('1D Code 128 Package ID scan', key='draft_1d', placeholder='Example: S100399225')
     save_1d = st.form_submit_button('Save 1D Scan', type='primary', use_container_width=True)

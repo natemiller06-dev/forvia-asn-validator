@@ -1,8 +1,4 @@
 import re
-import hashlib
-from io import BytesIO
-from PIL import Image, ImageOps
-import zxingcpp
 from collections import Counter
 from datetime import datetime
 
@@ -449,7 +445,7 @@ def berrywing_eot(raw, enabled=False, replacement=''):
 def trailing_codes(raw):
     return ' '.join(f'U+{ord(c):04X}' for c in str(raw or '')[-5:]) or '(empty)'
 
-BUILD_ID = "V10.5-SEPARATE-CAMERA-CAPTURE"
+BUILD_ID = "V10.6-BERRYWING-BROWSER-CAPTURE"
 
 
 def strict_asn_label_validation(values, approved_asn):
@@ -518,7 +514,7 @@ def zpp_vendor_plant_part_only(values, approved_asn, zpp_data):
     return checks, bool(matches)
 
 
-st.title("FORVIA Supplier Label Check v10.5")
+st.title("FORVIA Supplier Label Check v10.6")
 st.caption(f"Build ID: {BUILD_ID} | Dedicated test port: 8521")
 st.info("Required 2D fields: Quantity (Q), Part Number (P), and Package ID/Serial (S, G, or M). For M master labels, expected Q = ASN QTY+52 multiplied by the number of GIR+3 child labels. For S/G child labels, expected Q = ASN QTY+52.")
 
@@ -649,98 +645,106 @@ if st.session_state.approved_asn:
 else:
     st.info("Standalone label check is active. Load a passing ASN above to add ASN matching.")
 
-# Each scan has its own submission. BerryWing can then activate the next
-# scanner without discarding the previously committed scan.
-for key in ('saved_2d', 'saved_1d', 'draft_2d', 'draft_1d', 'camera_2d_digest', 'camera_1d_digest'):
+# BerryWing may set a DOM input value without firing the input event that
+# Streamlit text widgets require. This v2 component reads the DOM value directly
+# when the user taps Capture, and transfers it to Python through a trigger.
+# No external JS libraries, third-party service, or browser storage are used.
+for key in ('saved_2d', 'saved_1d'):
     st.session_state.setdefault(key, '')
+st.session_state.setdefault('scan_component_generation', 0)
 
 def clear_saved_scans():
-    # Callback runs before the widgets are instantiated on the next rerun.
-    for key in ('saved_2d', 'saved_1d', 'draft_2d', 'draft_1d', 'camera_2d_digest', 'camera_1d_digest'):
-        st.session_state[key] = ''
+    st.session_state['saved_2d'] = ''
+    st.session_state['saved_1d'] = ''
+    st.session_state['scan_component_generation'] += 1
+
+BERRYWING_HTML = """
+<div class="bw-wrap">
+ <p class="bw-instructions">Scan into each field using BerryWing, then tap its <b>Capture</b> button. The captured value is sent directly to the validator.</p>
+ <label for="bw-2d">1. 2D Data Matrix</label>
+ <textarea id="bw-2d" rows="5" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Scan 2D Data Matrix here"></textarea>
+ <button type="button" id="bw-save2d">Capture 2D</button>
+ <output id="bw-status2d" aria-live="polite"></output>
+ <label for="bw-1d">2. 1D Code 128</label>
+ <input id="bw-1d" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Scan 1D barcode here" />
+ <button type="button" id="bw-save1d">Capture 1D</button>
+ <output id="bw-status1d" aria-live="polite"></output>
+ <p class="bw-small">Manual typing and pasting also work. Captured values stay saved when switching fields.</p>
+</div>
+"""
+BERRYWING_CSS = """
+.bw-wrap {font-family:system-ui,sans-serif; display:grid;gap:9px;color:var(--st-text-color,#222);}
+.bw-wrap label{font-weight:700;margin-top:8px}
+.bw-wrap textarea,.bw-wrap input{box-sizing:border-box;width:100%;padding:12px;border:1px solid #808080;border-radius:7px;font:16px system-ui,sans-serif;color:var(--st-text-color,#222);background:var(--st-background-color,#fff)}
+.bw-wrap button{min-height:46px;background:#1769aa;color:white;border:0;border-radius:8px;font-size:16px;font-weight:700;cursor:pointer}
+.bw-wrap button:focus-visible,.bw-wrap textarea:focus-visible,.bw-wrap input:focus-visible{outline:3px solid #f9a825;outline-offset:2px}
+.bw-wrap output{min-height:1.4em;font-size:14px}
+.bw-small,.bw-instructions{font-size:14px;line-height:1.5;margin:4px 0}
+"""
+BERRYWING_JS = """
+export default function(component) {
+ const root=component.parentElement;
+ const two=root.querySelector('#bw-2d'), one=root.querySelector('#bw-1d');
+ const status2=root.querySelector('#bw-status2d'), status1=root.querySelector('#bw-status1d');
+ const saved=component.data || {};
+ if(saved.two && !two.value) two.value=saved.two;
+ if(saved.one && !one.value) one.value=saved.one;
+ const update=()=>{
+   const n2=two.value.length,n1=one.value.length;
+   status2.textContent=n2 ? n2+' characters in 2D field' : (saved.two ? '2D saved on server' : 'Waiting for 2D scan');
+   status1.textContent=n1 ? n1+' characters in 1D field' : (saved.one ? '1D saved on server' : 'Waiting for 1D scan');
+ };
+ const capture=(kind,el,status)=>{
+   // Read the actual DOM property; do not depend on input/change events.
+   const text=el.value;
+   if(!text.trim()){status.textContent='No barcode text found. Tap field and scan first.';return;}
+   status.textContent='Sending '+text.length+' characters to validator...';
+   component.setTriggerValue('captured',{kind:kind,text:text,nonce:Date.now()});
+ };
+ const b2=root.querySelector('#bw-save2d'), b1=root.querySelector('#bw-save1d');
+ const c2=()=>capture('2d',two,status2),c1=()=>capture('1d',one,status1);
+ b2.addEventListener('click',c2);b1.addEventListener('click',c1);
+ two.addEventListener('input',update);one.addEventListener('input',update);
+ // Some scanner apps set .value programmatically without an input event.
+ const timer=setInterval(update,300);update();
+ return ()=>{clearInterval(timer);b2.removeEventListener('click',c2);b1.removeEventListener('click',c1)};
+}
+"""
 
 with st.expander('BerryWing EOT compatibility', expanded=False):
-    st.caption('Keep EOT substitution disabled if the scanner sends the real ASCII 4 character.')
-    berry_mode = st.checkbox('Enable confirmed BerryWing EOT substitution', key='berry_mode')
-    berry_char = st.text_input('Paste confirmed replacement character (one character)', key='berry_char', max_chars=1)
-    st.caption('Saved 2D trailing codes: ' + trailing_codes(st.session_state['saved_2d']))
+    st.caption('Leave this disabled if the scanner sends the actual ASCII EOT. Only substitute a confirmed character immediately after the final RS.')
+    berry_mode = st.checkbox('Enable confirmed EOT substitution', key='berry_mode')
+    berry_char = st.text_input('Paste confirmed replacement character', key='berry_char', max_chars=1)
+    st.caption('Saved 2D final codes: ' + trailing_codes(st.session_state['saved_2d']))
 
-def decode_camera_photo(upload, expected_format):
-    """Decode a camera photograph without modifying GTL control characters."""
-    if upload is None:
-        return None, None
-    try:
-        image = ImageOps.exif_transpose(Image.open(BytesIO(upload.getvalue()))).convert('RGB')
-        barcodes = zxingcpp.read_barcodes(image)
-    except Exception as exc:
-        return None, f'Camera image could not be decoded: {exc}'
-    matching = [b for b in barcodes if expected_format.lower() in str(b.format).lower()]
-    if not matching:
-        return None, f'No {expected_format} barcode found in this photo. Try better lighting and hold the camera closer.'
-    if len(matching) > 1:
-        return None, f'Multiple {expected_format} barcodes detected. Photograph only one label.'
-    return matching[0].text, None
-
-st.session_state.setdefault('camera_generation', 0)
-st.caption('Use the iPhone camera separately for each barcode. Tap the camera control, take a clear photo, and confirm it. The barcode is decoded and saved automatically. Manual entry remains available.')
-st.markdown('**Step 1: Scan and save the 2D Data Matrix**')
-photo_2d = st.camera_input('Camera: Data Matrix (2D)', key=f'camera_2d_{st.session_state.camera_generation}')
-if photo_2d is not None:
-    digest = hashlib.sha256(photo_2d.getvalue()).hexdigest()
-    if digest != st.session_state['camera_2d_digest']:
-        st.session_state['camera_2d_digest'] = digest
-        decoded, camera_error = decode_camera_photo(photo_2d, 'DataMatrix')
-        if camera_error:
-            st.error(camera_error)
-        else:
-            st.session_state['saved_2d'] = decoded
-            st.success('2D camera scan captured and saved.')
-            if not parse_matrix(decoded)['trailer_ok']:
-                st.warning('Camera decoding did not preserve the expected RS + EOT trailer. The original GTL structure check will FAIL; do not add EOT automatically.')
-with st.form('save_2d_form', enter_to_submit=False):
-    st.text_area('2D Data Matrix scan', height=170, key='draft_2d', placeholder='[)><RS>06<GS>...<RS><EOT>')
-    save_2d = st.form_submit_button('Save 2D Scan', type='primary', use_container_width=True)
-if save_2d:
-    if st.session_state['draft_2d'].strip():
-        st.session_state['saved_2d'] = st.session_state['draft_2d']
-        st.success('2D scan saved. Now scan the 1D barcode.')
-    else:
-        st.warning('Scan the 2D barcode before saving.')
+st.markdown('**Scan with BerryWing (or enter manually)**')
+berrywing_capture = st.components.v2.component(
+    'forvia_berrywing_capture_v106', html=BERRYWING_HTML, css=BERRYWING_CSS, js=BERRYWING_JS
+)
+scan_result = berrywing_capture(
+    key=f'berrywing_capture_{st.session_state.scan_component_generation}',
+    data={'two': st.session_state['saved_2d'], 'one': st.session_state['saved_1d']},
+)
+scan_event = scan_result.captured
+if isinstance(scan_event, dict):
+    kind = scan_event.get('kind')
+    text = scan_event.get('text')
+    if isinstance(text, str) and text.strip():
+        if kind == '2d':
+            st.session_state['saved_2d'] = text
+        elif kind == '1d':
+            st.session_state['saved_1d'] = text.strip()
 if st.session_state['saved_2d']:
-    st.success('2D scan saved and retained.')
-
-st.markdown('**Step 2: Scan and save the 1D Code 128**')
-photo_1d = st.camera_input('Camera: Code 128 (1D)', key=f'camera_1d_{st.session_state.camera_generation}')
-if photo_1d is not None:
-    digest = hashlib.sha256(photo_1d.getvalue()).hexdigest()
-    if digest != st.session_state['camera_1d_digest']:
-        st.session_state['camera_1d_digest'] = digest
-        decoded, camera_error = decode_camera_photo(photo_1d, 'Code128')
-        if camera_error:
-            st.error(camera_error)
-        else:
-            st.session_state['saved_1d'] = decoded.strip()
-            st.success('1D camera scan captured and saved.')
-with st.form('save_1d_form', enter_to_submit=False):
-    st.text_input('1D Code 128 Package ID scan', key='draft_1d', placeholder='Example: S100399225')
-    save_1d = st.form_submit_button('Save 1D Scan', type='primary', use_container_width=True)
-if save_1d:
-    if st.session_state['draft_1d'].strip():
-        st.session_state['saved_1d'] = st.session_state['draft_1d'].strip()
-        st.success('1D scan saved.')
-    else:
-        st.warning('Scan the 1D barcode before saving.')
+    st.success(f"2D captured: {len(st.session_state['saved_2d'])} characters retained.")
 if st.session_state['saved_1d']:
-    st.success('1D scan saved and retained: ' + st.session_state['saved_1d'])
-
-st.markdown('**Step 3: Validate both saved scans**')
-ready_scans = bool(st.session_state['saved_2d'] and st.session_state['saved_1d'])
-do_validate = st.button('Validate Both Barcodes', type='primary', use_container_width=True, disabled=not ready_scans)
+    st.success('1D captured: ' + st.session_state['saved_1d'])
+ready_scans=bool(st.session_state['saved_2d'] and st.session_state['saved_1d'])
+do_validate=st.button('Validate Both Barcodes', type='primary', disabled=not ready_scans, use_container_width=True)
 st.button('Clear Scans', on_click=clear_saved_scans, use_container_width=True)
 if do_validate:
-    raw_2d = berrywing_eot(st.session_state['saved_2d'], berry_mode, berry_char)
-    one_d = st.session_state['saved_1d']
-    parsed = parse_matrix(raw_2d)
+    raw_2d=berrywing_eot(st.session_state['saved_2d'], berry_mode, berry_char)
+    one_d=st.session_state['saved_1d']
+    parsed=parse_matrix(raw_2d)
     required_checks, values = validate_pilot_fields(parsed, one_d)
     structure_ok = parsed["header_ok"] and parsed["trailer_ok"] and not parsed["errors"]
     mandatory_ok = all(row["Status"] == "PASS" for row in required_checks)

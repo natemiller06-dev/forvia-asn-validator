@@ -445,7 +445,7 @@ def berrywing_eot(raw, enabled=False, replacement=''):
 def trailing_codes(raw):
     return ' '.join(f'U+{ord(c):04X}' for c in str(raw or '')[-5:]) or '(empty)'
 
-BUILD_ID = "V10.6-BERRYWING-BROWSER-CAPTURE"
+BUILD_ID = "V10.6.1-BERRYWING-VISIBLE-FIELDS"
 
 
 def strict_asn_label_validation(values, approved_asn):
@@ -514,7 +514,7 @@ def zpp_vendor_plant_part_only(values, approved_asn, zpp_data):
     return checks, bool(matches)
 
 
-st.title("FORVIA Supplier Label Check v10.6")
+st.title("FORVIA Supplier Label Check v10.6.1")
 st.caption(f"Build ID: {BUILD_ID} | Dedicated test port: 8521")
 st.info("Required 2D fields: Quantity (Q), Part Number (P), and Package ID/Serial (S, G, or M). For M master labels, expected Q = ASN QTY+52 multiplied by the number of GIR+3 child labels. For S/G child labels, expected Q = ASN QTY+52.")
 
@@ -660,13 +660,13 @@ def clear_saved_scans():
 
 BERRYWING_HTML = """
 <div class="bw-wrap">
- <p class="bw-instructions">Scan into each field using BerryWing, then tap its <b>Capture</b> button. The captured value is sent directly to the validator.</p>
+ <p class="bw-instructions">Tap the desired barcode field before scanning in BerryWing, then tap its <b>Capture</b> button. The captured value is sent directly to the validator.</p>
  <label for="bw-2d">1. 2D Data Matrix</label>
- <textarea id="bw-2d" rows="5" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Scan 2D Data Matrix here"></textarea>
+ <textarea id="barcode_2d" name="barcode_2d" aria-label="2D Data Matrix barcode result" rows="5" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Scan 2D Data Matrix here"></textarea>
  <button type="button" id="bw-save2d">Capture 2D</button>
  <output id="bw-status2d" aria-live="polite"></output>
  <label for="bw-1d">2. 1D Code 128</label>
- <input id="bw-1d" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Scan 1D barcode here" />
+ <input id="barcode_1d" name="barcode_1d" aria-label="1D Code 128 barcode result" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Scan 1D barcode here" />
  <button type="button" id="bw-save1d">Capture 1D</button>
  <output id="bw-status1d" aria-live="polite"></output>
  <p class="bw-small">Manual typing and pasting also work. Captured values stay saved when switching fields.</p>
@@ -684,7 +684,7 @@ BERRYWING_CSS = """
 BERRYWING_JS = """
 export default function(component) {
  const root=component.parentElement;
- const two=root.querySelector('#bw-2d'), one=root.querySelector('#bw-1d');
+ const two=root.querySelector('#barcode_2d'), one=root.querySelector('#barcode_1d');
  const status2=root.querySelector('#bw-status2d'), status1=root.querySelector('#bw-status1d');
  const saved=component.data || {};
  if(saved.two && !two.value) two.value=saved.two;
@@ -719,7 +719,7 @@ with st.expander('BerryWing EOT compatibility', expanded=False):
 
 st.markdown('**Scan with BerryWing (or enter manually)**')
 berrywing_capture = st.components.v2.component(
-    'forvia_berrywing_capture_v106', html=BERRYWING_HTML, css=BERRYWING_CSS, js=BERRYWING_JS
+    'forvia_berrywing_capture_v1061', html=BERRYWING_HTML, css=BERRYWING_CSS, js=BERRYWING_JS, isolate_styles=False
 )
 scan_result = berrywing_capture(
     key=f'berrywing_capture_{st.session_state.scan_component_generation}',
